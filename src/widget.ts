@@ -42,11 +42,24 @@ const SHORT_WIDTH = 315
 const SHORT_HEIGHT = 560
 
 /**
- * The width of the document's column, as last measured by any video in it, so `height` can be
- * asked before a video is drawn. Every video in an editor shares the column.
+ * The width a video's height is worked out from before its own column has been measured: the column
+ * last measured by any video. A first guess only.
  */
 let column = 680
-const mounted = new Set<FenceContext>()
+
+/**
+ * The width of each drawn video's own column, by where it is (`columnKey`). Videos do not share one:
+ * a video nested deep in an outline sits in a narrower column than one at the top of the same
+ * document, and the journal roll draws other days beside it. When every video took its height from
+ * the one width last measured, two videos in columns of different widths each wrote their own over
+ * the other's and asked for their heights again, and swapped heights every frame.
+ */
+const columns = new Map<string, number>()
+
+/** Where a fence is: its document and how many videos come before it there. */
+function columnKey(info: Pick<FenceInfo, 'document' | 'ordinal'>): string {
+    return `${info.document ?? ''}\u0000${info.ordinal}`
+}
 
 /** The player's size for a video in a column this wide. */
 export function playerSize(link: VideoLink, width: number): { width: number; height: number } {
@@ -90,16 +103,17 @@ function playIcon(): SVGSVGElement {
 
 export function createVideoWidget(services: VideoServices): FenceWidget {
     return {
-        height: (info) => videoHeight(info),
+        height: (info) => videoHeight(info, columns.get(columnKey(info)) ?? column),
         mount(host, initial): MountedFence {
             let context = initial
             let link = linkOf(context)
             let playing = false
             /** Bumped by each draw, so details arriving for an earlier one are dropped. */
             let drawn = 0
+            /** This video's column, as its host was last measured. */
+            let ownColumn = 0
             const root = element('figure', 'video')
             host.append(root)
-            mounted.add(context)
 
             const draw = () => {
                 const ticket = ++drawn
@@ -205,19 +219,23 @@ export function createVideoWidget(services: VideoServices): FenceWidget {
                 player.focus()
             }
 
-            // The column's width, for the block's height: a change tells the editor to ask every
-            // video's height again. The card itself follows the width through CSS, so it is not drawn
+            // This video's column, for its height: when its own width changes, the editor is told to
+            // ask its height again. Only a change of this host's own width counts, never a difference
+            // from another video's: the height it asks for changes this host's height, which this
+            // observer also hears. The card itself follows the width through CSS, so it is not drawn
             // again, which would take the keyboard's focus from it. The work waits for the next frame,
-            // since telling the editor a height changed resizes the hosts this observes, which inside
+            // since telling the editor a height changed resizes the host this observes, which inside
             // the callback would be a loop the browser reports as an error.
             let frame = 0
             const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver((entries) => {
                 const width = Math.round(entries[0]?.contentRect.width ?? 0)
-                if (width <= 0 || Math.abs(width - column) < 8) return
+                if (width <= 0 || width === ownColumn) return
                 cancelAnimationFrame(frame)
                 frame = requestAnimationFrame(() => {
+                    ownColumn = width
                     column = width
-                    for (const other of mounted) other.resized()
+                    columns.set(columnKey(context), width)
+                    context.resized()
                 })
             })
             observer?.observe(host)
@@ -228,8 +246,11 @@ export function createVideoWidget(services: VideoServices): FenceWidget {
             draw()
             return {
                 update(next) {
-                    mounted.delete(context)
-                    mounted.add(next)
+                    // A video added or removed above moves this one's key: its column goes with it.
+                    if (ownColumn > 0 && columnKey(next) !== columnKey(context)) {
+                        if (columns.get(columnKey(context)) === ownColumn) columns.delete(columnKey(context))
+                        columns.set(columnKey(next), ownColumn)
+                    }
                     const before = link
                     context = next
                     const after = linkOf(next)
@@ -242,7 +263,7 @@ export function createVideoWidget(services: VideoServices): FenceWidget {
                     if (after && caption && next.writable !== captionWritable) drawCaption(caption, after, providerName(after.provider))
                 },
                 destroy() {
-                    mounted.delete(context)
+                    if (ownColumn > 0 && columns.get(columnKey(context)) === ownColumn) columns.delete(columnKey(context))
                     cancelAnimationFrame(frame)
                     observer?.disconnect()
                     stopSettings()

@@ -205,6 +205,47 @@ test('on a narrow screen a video is as wide as the column, never wider, and /vid
     await expect(page.getByRole('option', { name: /^Video/ })).toBeVisible()
 })
 
+// Two videos at different depths of an outline sit in columns of different widths. Each is as tall as
+// its own picture and caption, and stays that tall: when both took their height from one shared width,
+// each measured its own column, wrote it over the other's and asked again, and the two swapped heights
+// every frame, shaking everything beneath them.
+test('videos in columns of different widths each keep their own height, frame after frame', async ({ page }) => {
+    await answerProviders(page)
+    await page.setViewportSize({ width: 411, height: 760 })
+    await openEditor(page)
+    await setDoc(page, ['- Garden', '  ```video', `  ${WATCH}`, '  ```', '- Beds', '  - Rows', '    - Seeds', '      ```video', `      ${VIMEO}`, '      ```', '- After'].join('\n'))
+    await expect(page.getByTestId('video-play')).toHaveCount(2)
+    const heights = () =>
+        page.evaluate(async () => {
+            const hosts = [...document.querySelectorAll<HTMLElement>('[data-interactive-fence="video"]')]
+            const frames: { host: number; drawn: number; width: number }[][] = []
+            for (let i = 0; i < 30; i++) {
+                await new Promise((resolve) => requestAnimationFrame(resolve))
+                frames.push(
+                    hosts.map((host) => {
+                        // The Client draws an extension's widget in a shadow root of its own, inside the host.
+                        const root = [host, ...host.querySelectorAll('*')].find((element) => element.shadowRoot)?.shadowRoot ?? host
+                        const picture = root.querySelector<HTMLElement>('.video-frame')!
+                        const caption = root.querySelector<HTMLElement>('.video-caption')!
+                        // The host's content box: the room the Client keeps for the video, inside its padding.
+                        const style = getComputedStyle(host)
+                        const px = (value: string) => parseFloat(value) || 0
+                        return {
+                            host: Math.round(host.clientHeight - px(style.paddingTop) - px(style.paddingBottom)),
+                            drawn: Math.round(picture.getBoundingClientRect().height + caption.getBoundingClientRect().height),
+                            width: Math.round(host.clientWidth - px(style.paddingLeft) - px(style.paddingRight)),
+                        }
+                    }),
+                )
+            }
+            return frames
+        })
+    await expect.poll(async () => new Set((await heights()).map((frame) => JSON.stringify(frame))).size, { message: 'distinct layouts over 30 frames' }).toBe(1)
+    const [frame] = await heights()
+    expect(frame[0].width - frame[1].width, 'the nested video sits in a narrower column').toBeGreaterThan(8)
+    for (const video of frame) expect(Math.abs(video.host - video.drawn), 'the room kept for a video is its picture and caption').toBeLessThanOrEqual(1)
+})
+
 /** A graph in the browser's private storage, opened at `concept`. */
 async function openGraph(page: Page, id: string, pages: Record<string, string>, concept: string) {
     await page.goto('/dev/filesystem')
