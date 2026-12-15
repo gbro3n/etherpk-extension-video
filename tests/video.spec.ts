@@ -258,6 +258,36 @@ test('on a narrow screen a video is as wide as the column, never wider, and /vid
     await expect(page.getByRole('option', { name: /^Video/ })).toBeVisible()
 })
 
+// Every frame EtherPK starts runs the extension afresh, with nothing it measured before. A widget that
+// first gave a height from a guessed width, and then the height of the column it measured, changed its
+// height twice: EtherPK drew the block again at each change, which loads its frame again, and the new
+// frame guessed again. In a column narrower than the guess the frame loaded over and over, and EtherPK
+// stopped it with "Its frame kept loading again".
+test('in a column narrower than a first guess, a video settles on its height and its frame stops loading', async ({ page }) => {
+    await answerProviders(page)
+    await page.setViewportSize({ width: 1280, height: 860 })
+    let loads = 0
+    page.on('framenavigated', (frame) => {
+        if (frame.parentFrame() === page.mainFrame() && frame.url().includes('/__etherpk-extension/video/')) loads++
+    })
+    // The demo's journal, with both sidebars open, is narrower than the first guess. A video goes in a
+    // new block of it, as a person puts one there.
+    await page.goto('/demo')
+    await expect(page.getByTestId('workspace-layout')).toBeAttached({ timeout: 60_000 })
+    await page.getByRole('button', { name: 'New block' }).first().click()
+    await page.keyboard.type('/video')
+    await expect(page.getByRole('option', { name: /^Video/ })).toBeVisible()
+    await page.keyboard.press('Enter')
+    await page.getByTestId('extension-prompt-input').fill(WATCH)
+    await page.getByTestId('extension-prompt-submit').click()
+    await expect(card(page).getByTestId('video-play')).toBeVisible()
+    await page.waitForTimeout(3000)
+    await expect(page.getByText('kept loading again')).toHaveCount(0)
+    // The extension's own frame, the video's first load, and at most one more when its measured height
+    // replaces EtherPK's first guess.
+    expect(loads).toBeLessThanOrEqual(3)
+})
+
 // Two videos at different depths of an outline sit in columns of different widths. Each is as tall as
 // its own picture and caption, and stays that tall: when both took their height from one shared width,
 // each measured its own column, wrote it over the other's and asked again, and the two swapped heights

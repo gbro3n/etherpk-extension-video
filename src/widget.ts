@@ -58,6 +58,13 @@ let column = 680
  */
 const columns = new Map<string, number>()
 
+/** The width of an element's content box, rounded, as a ResizeObserver's `contentRect` gives it. */
+function contentWidth(element: HTMLElement): number {
+    const style = getComputedStyle(element)
+    const px = (value: string) => parseFloat(value) || 0
+    return Math.round(element.getBoundingClientRect().width - px(style.paddingLeft) - px(style.paddingRight) - px(style.borderLeftWidth) - px(style.borderRightWidth))
+}
+
 /** Where a fence is: its document and how many videos come before it there. */
 function columnKey(info: Pick<FenceInfo, 'document' | 'ordinal'>): string {
     return `${info.document ?? ''}\u0000${info.ordinal}`
@@ -114,6 +121,17 @@ export function createVideoWidget(services: VideoServices): FramedFenceWidget {
             let drawn = 0
             /** This video's column, as its host was last measured. */
             let ownColumn = 0
+            // Measured before anything asks the height. EtherPK asks it as soon as the widget is
+            // mounted, and each frame runs the extension afresh, with no width measured before. A
+            // height from the first guess, then another from the observer below, changes the block's
+            // height twice: EtherPK draws the block again, which loads the frame again, and the new
+            // frame would guess again, over and over.
+            const measured = contentWidth(host)
+            if (measured > 0) {
+                ownColumn = measured
+                column = measured
+                columns.set(columnKey(initial), measured)
+            }
             const root = element('figure', 'video')
             host.append(root)
 
