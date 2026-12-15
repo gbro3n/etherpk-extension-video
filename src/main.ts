@@ -10,12 +10,15 @@
  * ````
  *
  * Without this extension the fence reads as a code block holding a link, so a document never loses
- * the video. The extension adds four things through the EtherPK Extension API:
+ * the video. The extension runs in frames (`"isolation": "frames"` in package.json): its code has no
+ * access to EtherPK's page, connects only to the hosts package.json names, and reaches EtherPK
+ * through the Extension API. It adds these things:
  *
  * - a widget over each `video` fence (`context.editor.registerFence`), drawn as a card until the
  *   person presses play (`widget.ts`);
- * - a video link pasted on its own becomes a video (the registration's `fromPaste`), and Mod+Z
- *   straight after turns it back into the link;
+ * - a video link pasted on its own becomes a video (the registration's `fromPaste.links`, which
+ *   EtherPK reads: the extension is told of no paste), and Mod+Z straight after turns it back into
+ *   the link;
  * - `/video`, which asks for a link in a dialog the Client draws (`context.dialogs.prompt`) and puts
  *   the video at the caret (`context.editor.insertBlock`);
  * - on a published site, a video is its picture and title linking to the video's page, with no
@@ -24,10 +27,10 @@
  *   with the picture and title only while the Show video thumbnails setting is on (the
  *   registration's `quote`).
  */
-import type { ExtensionContext, PublishedFence } from '@appsoftwareltd/etherpk-extension-api'
+import type { FramedExtensionContext, PublishedFence } from '@appsoftwareltd/etherpk-extension-api'
 
 import { createDetails } from './details'
-import { parseVideoLink, providerName } from './links'
+import { parseVideoLink, providerName, VIDEO_LINK_STARTS } from './links'
 import './styles.css'
 import { createVideoWidget } from './widget'
 
@@ -35,7 +38,9 @@ export const VIDEO_FENCE = 'video'
 export const INSERT_COMMAND = 'video.insert'
 const THUMBNAILS = 'thumbnails'
 
-export function activate(context: ExtensionContext): void {
+const NOT_A_VIDEO = 'Paste a link to one YouTube or Vimeo video.'
+
+export function activate(context: FramedExtensionContext): void {
     const details = createDetails(context.storage)
     const thumbnails = () => context.settings.get(THUMBNAILS) !== 'false'
 
@@ -64,16 +69,12 @@ export function activate(context: ExtensionContext): void {
             thumbnails,
             subscribeSettings: (listener) => context.settings.subscribe(listener),
             details,
-            frame: (options) => context.embeds.frame(options),
             notify: (message) => context.notify(message),
         }),
         {
             title: 'Video',
             // A video link pasted on its own, with nothing else, becomes the video.
-            fromPaste: (text) => {
-                const link = text.trim()
-                return parseVideoLink(link) ? [link] : null
-            },
+            fromPaste: { links: [...VIDEO_LINK_STARTS] },
             publish: (fence) => videoCard(fence.body, true),
             // A quote reaches YouTube or Vimeo only as a card in the document would: while the
             // person lets cards fetch a picture and a title.
@@ -87,10 +88,16 @@ export function activate(context: ExtensionContext): void {
             label: 'YouTube or Vimeo link',
             placeholder: 'https://www.youtube.com/watch?v=…',
             submitLabel: 'Insert',
-            validate: (value) => (parseVideoLink(value) ? undefined : 'Paste a link to one YouTube or Vimeo video.'),
+            // EtherPK checks the answer as it is typed, against the same links a paste is read by.
+            validate: { links: [...VIDEO_LINK_STARTS], message: NOT_A_VIDEO },
         })
         if (!link) return
-        if (!context.editor.insertBlock(['```' + VIDEO_FENCE, link, '```'].join('\n'), { focus: true })) {
+        // A link that starts as a video's and names none, such as a watch page with no video in it.
+        if (!parseVideoLink(link)) {
+            context.notify(NOT_A_VIDEO)
+            return
+        }
+        if (!(await context.editor.insertBlock(['```' + VIDEO_FENCE, link, '```'].join('\n'), { focus: true }))) {
             context.notify("The video couldn't go there. Put the caret on an empty line and try again.")
         }
     })
@@ -105,7 +112,7 @@ export function activate(context: ExtensionContext): void {
         order: 116,
         keywords: ['youtube', 'vimeo', 'shorts', 'embed', 'film', 'clip', 'watch'],
         // No video plays in a Protected Document, so none is offered there.
-        when: (menu) => menu.bodyWritable && !menu.inTable && !menu.protectedDocument,
+        when: 'bodyWritable && !inTable && !protectedDocument',
         command: INSERT_COMMAND,
     })
 }

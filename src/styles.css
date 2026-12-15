@@ -1,17 +1,18 @@
 /*
- * A video's card and player, inside the shadow root the Client draws each video in. Colours come from
- * the Client's --gk-* tokens, which reach into the shadow root, so a video follows the light and dark
+ * A video's card and caption, inside the frame EtherPK draws each video in. Colours come from
+ * EtherPK's --gk-* tokens, which it sets in the frame, so a video follows the light and dark
  * themes. Text is at least 14px and recedes by colour, never by opacity.
  *
  * The link and the buttons under a video are EtherPK's own controls (`gk-link`, `gk-button`), from
- * the stylesheet the Client gives the shadow root ahead of this one, so they look like the Client's.
+ * the stylesheet EtherPK gives the frame ahead of this one, so they look like EtherPK's.
  * This file holds only where they sit. Its rules sit in no cascade layer, so they win over the
  * controls' (which are in the `components` layer): a rule here that sets what a control sets changes
  * that control. The play button over the picture is the video's own, and is drawn here in full.
  */
 
-:host {
-    font-family: inherit;
+/* While a video plays, EtherPK shows the player above the frame, where the card was. */
+.video--playing .video-frame {
+    display: none;
 }
 
 .video {
@@ -103,13 +104,6 @@
     font-size: 0.9375rem;
     font-weight: 600;
     text-shadow: 0 1px 2px rgba(0, 0, 0, 0.6);
-}
-
-.video-player {
-    display: block;
-    width: 100%;
-    height: 100%;
-    border: 0;
 }
 
 .video-caption {

@@ -39,6 +39,19 @@ Settings, then Extensions, then Videos:
   in your notes. Turn it off and the card is plain, and nothing is sent until you press play. The
   picture and title are kept on your device for 30 days, so a document you open again sends nothing.
 
+## What it can reach
+
+Videos runs in frames of its own inside EtherPK, and its package says what it asks for. EtherPK
+shows the list before you install it, and lets it do these things and no others:
+
+- Connect to `www.youtube.com` and `vimeo.com` for a video's title, and to `i.ytimg.com` and
+  `i.vimeocdn.com` for its picture.
+- Put a video block in the document where you use `/video`.
+
+EtherPK does not let it read your documents. It is told the link inside each video block, and no
+other text. The player itself is shown by EtherPK, from `youtube-nocookie.com` or
+`player.vimeo.com`, and only for the one video.
+
 ## How a video is stored
 
 A video is a fenced block with `video` as its info word, holding the link as you pasted it:

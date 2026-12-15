@@ -4,17 +4,21 @@
  * Nothing reaches YouTube or Vimeo until the person presses play. Before that the block is a card:
  * the video's picture and title when the Show video thumbnails setting is on (fetched once per
  * video and kept on the device), a plain card when it is off. Pressing play swaps the card for the
- * player, in a frame the Client builds (`context.embeds.frame`), and the keyboard moves
- * into it.
+ * player, and the keyboard moves into it.
+ *
+ * The extension runs in frames, and a frame can hold no player. So the widget asks EtherPK to
+ * show the player above it (the fence's `showPlayer`), hides its own card, and keeps drawing the
+ * caption underneath. The block's height is the same either way: a picture or a player, and the
+ * caption.
  *
  * Under the video, never over it (YouTube forbids anything drawn over its player), a caption links
  * to the video's own page, which still works when a player refuses to play (a Vimeo video limited to
  * its owner's sites, a video taken down). Where the document can be written, the caption also offers
- * the link as text and deleting the video. A delete is one editor change, so the notice it shows
- * says how to undo it rather than asking first. The caption's link and buttons carry the Client's
+ * the link as text and deleting the video. A delete is one editor change, so the notice EtherPK
+ * shows for it says how to undo it rather than asking first. The caption's link and buttons carry the Client's
  * control classes (`gk-link`, `gk-button`), so they are drawn as EtherPK's own.
  */
-import type { FenceContext, FenceInfo, FenceWidget, MountedFence } from '@appsoftwareltd/etherpk-extension-api'
+import type { FenceInfo, FramedFenceContext, FramedFenceWidget } from '@appsoftwareltd/etherpk-extension-api'
 
 import { parseVideoLink, playAddress, providerName, type VideoLink } from './links'
 
@@ -26,9 +30,7 @@ export interface VideoServices {
     subscribeSettings(listener: () => void): () => void
     /** The video's title and picture, fetched once and kept, or null when they cannot be had. */
     details(link: VideoLink): Promise<{ title?: string; thumbnail?: string } | null>
-    /** A frame for the player, which the Client builds. */
-    frame(options: { src: string; title: string }): HTMLIFrameElement
-    /** Tell the person something the page does not show, such as how to undo a delete. */
+    /** Tell the person something the widget does not show, such as that a video could not be played. */
     notify(message: string): void
 }
 
@@ -101,11 +103,11 @@ function playIcon(): SVGSVGElement {
     return svg
 }
 
-export function createVideoWidget(services: VideoServices): FenceWidget {
+export function createVideoWidget(services: VideoServices): FramedFenceWidget {
     return {
         height: (info) => videoHeight(info, columns.get(columnKey(info)) ?? column),
-        mount(host, initial): MountedFence {
-            let context = initial
+        mount(host, initial) {
+            let context: FramedFenceContext = initial
             let link = linkOf(context)
             let playing = false
             /** Bumped by each draw, so details arriving for an earlier one are dropped. */
@@ -115,9 +117,27 @@ export function createVideoWidget(services: VideoServices): FenceWidget {
             const root = element('figure', 'video')
             host.append(root)
 
+            /** The player EtherPK shows above this widget while a video plays: its address, its title and its video. */
+            let player: { src: string; title: string; video: VideoLink } | null = null
+
+            /** Size the player for this video's column, or show it for the first time. */
+            const showPlayer = () => {
+                if (!player) return Promise.resolve()
+                const size = playerSize(player.video, ownColumn || column)
+                return context.showPlayer({ src: player.src, title: player.title, height: size.height, maxWidth: player.video.short ? SHORT_WIDTH : MAX_WIDTH })
+            }
+
+            const stopPlaying = () => {
+                if (!playing) return
+                playing = false
+                player = null
+                root.classList.remove('video--playing')
+                void context.hidePlayer().catch(() => {})
+            }
+
             const draw = () => {
                 const ticket = ++drawn
-                playing = false
+                stopPlaying()
                 root.replaceChildren()
                 link = linkOf(context)
                 root.dataset.provider = link?.provider ?? ''
@@ -163,7 +183,9 @@ export function createVideoWidget(services: VideoServices): FenceWidget {
                         if (details.thumbnail && video.provider === 'vimeo') showThumbnail(poster, details.thumbnail)
                     })
                 }
-                if (context.takeFocus()) poster.focus()
+                void context.takeFocus().then((take) => {
+                    if (take && ticket === drawn) poster.focus()
+                })
             }
 
             /**
@@ -188,9 +210,8 @@ export function createVideoWidget(services: VideoServices): FenceWidget {
                 remove.type = 'button'
                 remove.dataset.testid = 'video-delete'
                 remove.setAttribute('aria-label', `Delete the ${name} video`)
-                remove.addEventListener('click', () => {
-                    if (context.remove()) services.notify('Video deleted. Press Ctrl+Z (Cmd+Z on a Mac) in the document to bring it back.')
-                })
+                // This frame goes with the block, so EtherPK is given the notice to show once the block is gone.
+                remove.addEventListener('click', () => void context.remove({ notice: 'Video deleted. Press Ctrl+Z (Cmd+Z on a Mac) in the document to bring it back.' }))
                 caption.append(edit, remove)
             }
 
@@ -210,13 +231,23 @@ export function createVideoWidget(services: VideoServices): FenceWidget {
             }
 
             const play = (video: VideoLink, name: string, label: string) => {
-                const frame = root.querySelector<HTMLElement>('.video-frame')
-                if (!frame) return
-                playing = true
-                const player = services.frame({ src: playAddress(video), title: label === `${name} video` ? `${name} video player` : `${label} (${name})` })
-                player.className = 'video-player'
-                frame.replaceChildren(player)
-                player.focus()
+                // Pressed again while EtherPK is still being asked: one player.
+                if (playing || player) return
+                const ticket = drawn
+                player = { src: playAddress(video), title: label === `${name} video` ? `${name} video player` : `${label} (${name})`, video }
+                showPlayer().then(
+                    () => {
+                        // The link changed, or the block went, while EtherPK was asked.
+                        if (ticket !== drawn) return
+                        // The player is above the widget now, where the card was, and has the keyboard.
+                        playing = true
+                        root.classList.add('video--playing')
+                    },
+                    () => {
+                        player = null
+                        services.notify(`The video couldn't be played here. Use "Open on ${name}" under it.`)
+                    },
+                )
             }
 
             // This video's column, for its height: when its own width changes, the editor is told to
@@ -236,6 +267,8 @@ export function createVideoWidget(services: VideoServices): FenceWidget {
                     column = width
                     columns.set(columnKey(context), width)
                     context.resized()
+                    // A playing video keeps its shape in the new column, and plays on.
+                    if (playing) void showPlayer().catch(() => {})
                 })
             })
             observer?.observe(host)

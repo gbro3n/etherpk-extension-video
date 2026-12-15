@@ -4,6 +4,10 @@ import { expect, type Page, test } from '@playwright/test'
  * Videos in a running EtherPK Client, over its editor harness (`/dev/editor`), which starts every
  * extension a graph would. Nothing here reaches YouTube or Vimeo: their addresses are answered by
  * the test (`answerProviders`), so a test sees what the extension asked for and when.
+ *
+ * The extension runs in frames. Each video's card and caption are inside a frame of their own
+ * (`card`), and the player is a frame EtherPK builds above that one (`player`), at a page of
+ * EtherPK's that holds the provider's player.
  */
 
 const ID = 'abcDEF12_-3'
@@ -12,19 +16,29 @@ const SHORT = `https://www.youtube.com/shorts/${ID}`
 const VIMEO = 'https://vimeo.com/76979871'
 const video = (link: string) => ['```video', link, '```'].join('\n')
 
+/** What the extension draws of each video, inside the frame EtherPK gives it. With several videos, the first. */
+const card = (page: Page) => page.frameLocator('[data-testid="document-editor"] iframe[data-surface="fence"][data-surface-of="video"]').first()
+/** The frames the videos are drawn in, as the page holds them. */
+const cardFrames = (page: Page) => page.locator('[data-testid="document-editor"] iframe[data-surface="fence"][data-surface-of="video"]')
+/** The player EtherPK shows above a playing video, and the provider's own player inside it. */
+const player = (page: Page) => page.getByTestId('document-editor').getByTestId('extension-fence-player')
+const providerPlayer = (page: Page) => player(page).contentFrame().locator('iframe')
+
 // A 1 by 1 pixel PNG, for every thumbnail.
 const PIXEL = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=', 'base64')
 
 /** What the page asked of the providers, by address. */
 async function answerProviders(page: Page): Promise<string[]> {
     const asked: string[] = []
+    // A sandboxed frame asks with the origin `null`, so each answer says any origin may read it, as the providers' do.
+    const cors = { 'access-control-allow-origin': '*' }
     await page.route('https://www.youtube.com/oembed**', (route) => {
         asked.push(route.request().url())
-        return route.fulfill({ json: { title: 'A walk round the garden', thumbnail_url: `https://i.ytimg.com/vi/${ID}/hqdefault.jpg` } })
+        return route.fulfill({ json: { title: 'A walk round the garden', thumbnail_url: `https://i.ytimg.com/vi/${ID}/hqdefault.jpg` }, headers: cors })
     })
     await page.route('https://vimeo.com/api/oembed.json**', (route) => {
         asked.push(route.request().url())
-        return route.fulfill({ json: { title: 'Planting beans', thumbnail_url: 'https://i.vimeocdn.com/video/1-d_640' } })
+        return route.fulfill({ json: { title: 'Planting beans', thumbnail_url: 'https://i.vimeocdn.com/video/1-d_640' }, headers: cors })
     })
     await page.route(/^https:\/\/(i\.ytimg\.com|i\.vimeocdn\.com)\//, (route) => {
         asked.push(route.request().url())
@@ -77,44 +91,81 @@ test.describe('a video in a document', () => {
         await setDoc(page, 'Garden\n\nAfter')
         await caretAt(page, 'Garden\n'.length)
         await paste(page, WATCH)
-        await expect.poll(() => getDoc(page)).toBe(['Garden', video(WATCH), 'After'].join('\n'))
-        await expect(page.getByTestId('video-play')).toBeVisible()
+        // The caret waits on a line of its own under the video.
+        await expect.poll(() => getDoc(page)).toBe(['Garden', video(WATCH), '', 'After'].join('\n'))
+        await expect(card(page).getByTestId('video-play')).toBeVisible()
 
         await page.keyboard.press('Control+z')
         await expect.poll(() => getDoc(page)).toBe(`Garden\n${WATCH}\nAfter`)
-        await expect(page.getByTestId('video-play')).toHaveCount(0)
+        await expect(cardFrames(page)).toHaveCount(0)
+    })
+
+    test('a link to a page of YouTube that is not a video stays a link', async ({ page }) => {
+        const channel = 'https://www.youtube.com/channel/garden'
+        await setDoc(page, 'Garden\n\nAfter')
+        await caretAt(page, 'Garden\n'.length)
+        await paste(page, channel)
+        await expect.poll(() => getDoc(page)).toContain(channel)
+        expect(await getDoc(page)).not.toContain('```video')
     })
 
     test("is a card with the video's title and picture, which plays only when pressed", async ({ page }) => {
         await setDoc(page, ['Garden', video(WATCH), 'After'].join('\n'))
-        const play = page.getByTestId('video-play')
+        const play = card(page).getByTestId('video-play')
         await expect(play).toHaveAccessibleName('Play "A walk round the garden" on YouTube')
-        await expect(page.getByRole('link', { name: 'Open on YouTube' })).toHaveAttribute('href', WATCH)
+        await expect(card(page).getByRole('link', { name: 'Open on YouTube' })).toHaveAttribute('href', WATCH)
         expect(asked.some((url) => url.startsWith('https://www.youtube-nocookie.com/'))).toBe(false)
+        await expect(player(page)).toHaveCount(0)
 
         await play.click()
-        const player = page.locator('iframe.video-player')
-        await expect(player).toHaveAttribute('src', `https://www.youtube-nocookie.com/embed/${ID}?autoplay=1`)
-        await expect(player).toHaveAttribute('title', 'A walk round the garden (YouTube)')
+        await expect(player(page)).toHaveAttribute('title', 'A walk round the garden (YouTube)')
+        await expect(providerPlayer(page)).toHaveAttribute('src', `https://www.youtube-nocookie.com/embed/${ID}?autoplay=1`)
         await expect.poll(() => asked.some((url) => url.startsWith(`https://www.youtube-nocookie.com/embed/${ID}`))).toBe(true)
-        // The caption stays under the player.
-        await expect(page.getByRole('link', { name: 'Open on YouTube' })).toBeVisible()
+        // The player is where the picture was, and the caption stays under it: the block is as tall as before.
+        await expect(play).toBeHidden()
+        await expect(card(page).getByRole('link', { name: 'Open on YouTube' })).toBeVisible()
+        // Measured once it has settled: the block is sized again when it learns the column's width.
+        await expect
+            .poll(async () => {
+                const [playing, caption, room] = await Promise.all([player(page).boundingBox(), cardFrames(page).first().boundingBox(), page.locator('[data-interactive-fence="video"]').boundingBox()])
+                if (!playing || !caption || !room) return 'not drawn'
+                // The player, then the caption straight under it, and together as tall as a 16:9 picture and its caption row.
+                const picture = (playing.width * 9) / 16
+                return Math.abs(caption.y - (playing.y + playing.height)) <= 1 && Math.abs(playing.height - picture) <= 1 && Math.abs(caption.height - 40) <= 1 && playing.height + caption.height <= room.height + 1
+            })
+            .toBe(true)
+    })
+
+    test('Open on YouTube opens the video’s page in a new tab', async ({ page, context }) => {
+        await context.route('https://www.youtube.com/watch**', (route) => route.fulfill({ body: '<!doctype html><title>Watch</title><p>Watch</p>', contentType: 'text/html' }))
+        await setDoc(page, ['Garden', video(WATCH), 'After'].join('\n'))
+        const opening = context.waitForEvent('page')
+        await card(page).getByRole('link', { name: 'Open on YouTube' }).click()
+        const tab = await opening
+        await expect(tab).toHaveURL(WATCH)
+        await tab.close()
     })
 
     test('a Vimeo video plays from player.vimeo.com', async ({ page }) => {
         await setDoc(page, ['Garden', video(VIMEO), 'After'].join('\n'))
-        await expect(page.getByTestId('video-play')).toHaveAccessibleName('Play "Planting beans" on Vimeo')
-        await page.getByTestId('video-play').click()
-        await expect(page.locator('iframe.video-player')).toHaveAttribute('src', /^https:\/\/player\.vimeo\.com\/video\/76979871\?/)
+        await expect(card(page).getByTestId('video-play')).toHaveAccessibleName('Play "Planting beans" on Vimeo')
+        await card(page).getByTestId('video-play').click()
+        await expect(providerPlayer(page)).toHaveAttribute('src', /^https:\/\/player\.vimeo\.com\/video\/76979871\?/)
+    })
+
+    test('a Vimeo video that starts part way plays from there', async ({ page }) => {
+        await setDoc(page, ['Garden', video(`${VIMEO}#t=1m30s`), 'After'].join('\n'))
+        await card(page).getByTestId('video-play').click()
+        await expect(providerPlayer(page)).toHaveAttribute('src', /^https:\/\/player\.vimeo\.com\/video\/76979871\?.*#t=90s$/)
     })
 
     test('a Short is drawn upright', async ({ page }) => {
         await setDoc(page, ['Garden', video(SHORT), 'After'].join('\n'))
-        await expect(page.getByRole('link', { name: 'Open the Short on YouTube' })).toHaveAttribute('href', SHORT)
+        await expect(card(page).getByRole('link', { name: 'Open the Short on YouTube' })).toHaveAttribute('href', SHORT)
         // Measured once it has settled: the editor sizes the block again when it learns the column's width.
         await expect
             .poll(async () => {
-                const box = await page.getByTestId('video-play').boundingBox()
+                const box = await card(page).getByTestId('video-play').boundingBox()
                 return box ? box.height / box.width : 0
             })
             .toBeGreaterThan(1.5)
@@ -122,16 +173,16 @@ test.describe('a video in a document', () => {
 
     test('a block whose link is not a video says so, and Edit link shows its text', async ({ page }) => {
         await setDoc(page, ['Garden', video('https://example.com/garden'), 'After'].join('\n'))
-        await expect(page.getByText("This isn't a link to a YouTube or Vimeo video.")).toBeVisible()
-        await page.getByRole('button', { name: 'Edit link' }).click()
+        await expect(card(page).getByText("This isn't a link to a YouTube or Vimeo video.")).toBeVisible()
+        await card(page).getByRole('button', { name: 'Edit link' }).click()
         await expect(page.locator('.cm-line', { hasText: 'https://example.com/garden' })).toBeVisible()
     })
 
     test('the caption sits close under the video: its page, Edit link and Delete in one row', async ({ page }) => {
         await setDoc(page, ['Garden', video(WATCH), 'After'].join('\n'))
-        const open = page.getByRole('link', { name: 'Open on YouTube' })
-        const edit = page.getByTestId('video-edit-link')
-        const remove = page.getByTestId('video-delete')
+        const open = card(page).getByRole('link', { name: 'Open on YouTube' })
+        const edit = card(page).getByTestId('video-edit-link')
+        const remove = card(page).getByTestId('video-delete')
         await expect(remove).toBeVisible()
         // One row, left to right, each a short step from the last. Measured once it has settled: a card
         // is sized again when it learns the column's width.
@@ -147,9 +198,9 @@ test.describe('a video in a document', () => {
 
     test('Edit link shows the link as text in the editor', async ({ page }) => {
         await setDoc(page, ['Garden', video(WATCH), 'After'].join('\n'))
-        await page.getByTestId('video-edit-link').click()
+        await card(page).getByTestId('video-edit-link').click()
         await expect(page.locator('.cm-line', { hasText: WATCH })).toBeVisible()
-        await expect(page.getByTestId('video-play')).toHaveCount(0)
+        await expect(cardFrames(page)).toHaveCount(0)
     })
 
     test('Delete removes the video at once, says how to undo it, and Mod+Z brings it back', async ({ page }) => {
@@ -157,14 +208,14 @@ test.describe('a video in a document', () => {
         const notices: string[] = []
         page.on('console', (message) => notices.push(message.text()))
         await setDoc(page, ['Garden', video(WATCH), 'After'].join('\n'))
-        await page.getByTestId('video-delete').click()
+        await card(page).getByTestId('video-delete').click()
         await expect.poll(() => getDoc(page)).toBe('Garden\nAfter')
         await expect.poll(() => notices).toContain('Video deleted. Press Ctrl+Z (Cmd+Z on a Mac) in the document to bring it back.')
 
         await page.getByTestId('document-editor').locator('.cm-content').focus()
         await page.keyboard.press('Control+z')
         await expect.poll(() => getDoc(page)).toBe(['Garden', video(WATCH), 'After'].join('\n'))
-        await expect(page.getByTestId('video-play')).toBeVisible()
+        await expect(card(page).getByTestId('video-play')).toBeVisible()
     })
 
     test('/video asks for a link, says when it is not a video, and puts the video at the caret', async ({ page }) => {
@@ -182,8 +233,10 @@ test.describe('a video in a document', () => {
         await field.fill(VIMEO)
         await page.keyboard.press('Enter')
 
-        await expect.poll(() => getDoc(page)).toBe(['Garden', video(VIMEO), 'After'].join('\n'))
-        await expect(page.getByTestId('video-play')).toBeFocused()
+        await expect.poll(() => getDoc(page)).toBe(['Garden', video(VIMEO), '', 'After'].join('\n'))
+        // The keyboard is in the video's frame, on its play button.
+        await expect(cardFrames(page).first()).toBeFocused()
+        await expect(card(page).getByTestId('video-play')).toBeFocused()
     })
 })
 
@@ -192,13 +245,13 @@ test('on a narrow screen a video is as wide as the column, never wider, and /vid
     await page.setViewportSize({ width: 390, height: 844 })
     await openEditor(page)
     await setDoc(page, ['Garden', video(WATCH), '', 'After'].join('\n'))
-    await expect(page.getByTestId('video-play')).toBeVisible()
+    await expect(card(page).getByTestId('video-play')).toBeVisible()
     // The harness page is wider than a phone (it is a desktop tool), so the card is measured against
     // the editor's column rather than the screen.
     const column = (await page.getByTestId('document-editor').locator('.cm-content').boundingBox())!
-    const card = (await page.getByTestId('video-play').boundingBox())!
-    expect(card.x + card.width).toBeLessThanOrEqual(column.x + column.width)
-    expect(card.width).toBeGreaterThan(column.width * 0.8)
+    const picture = (await card(page).getByTestId('video-play').boundingBox())!
+    expect(picture.x + picture.width).toBeLessThanOrEqual(column.x + column.width)
+    expect(picture.width).toBeGreaterThan(column.width * 0.8)
 
     await caretAt(page, ['Garden', video(WATCH), ''].join('\n').length)
     await page.keyboard.type('/video')
@@ -214,25 +267,38 @@ test('videos in columns of different widths each keep their own height, frame af
     await page.setViewportSize({ width: 411, height: 760 })
     await openEditor(page)
     await setDoc(page, ['- Garden', '  ```video', `  ${WATCH}`, '  ```', '- Beds', '  - Rows', '    - Seeds', '      ```video', `      ${VIMEO}`, '      ```', '- After'].join('\n'))
-    await expect(page.getByTestId('video-play')).toHaveCount(2)
-    const heights = () =>
-        page.evaluate(async () => {
+    await expect(cardFrames(page)).toHaveCount(2)
+    for (const frame of await cardFrames(page).all()) await expect(frame.contentFrame().getByTestId('video-play')).toBeVisible()
+    /** How tall each video's picture and caption are drawn, measured inside its frame. */
+    const drawn = () =>
+        Promise.all(
+            page
+                .frames()
+                .filter((frame) => frame.parentFrame() === page.mainFrame())
+                .map((frame) =>
+                    frame
+                        .evaluate(() => {
+                            const picture = document.querySelector<HTMLElement>('.video-frame')
+                            const caption = document.querySelector<HTMLElement>('.video-caption')
+                            return picture && caption ? Math.round(picture.getBoundingClientRect().height + caption.getBoundingClientRect().height) : null
+                        })
+                        .catch(() => null),
+                ),
+        ).then((all) => all.filter((height): height is number => height !== null))
+    const heights = async () => {
+        // The room EtherPK keeps for each video, over 30 frames of the page.
+        const rooms = await page.evaluate(async () => {
             const hosts = [...document.querySelectorAll<HTMLElement>('[data-interactive-fence="video"]')]
-            const frames: { host: number; drawn: number; width: number }[][] = []
+            const frames: { host: number; width: number }[][] = []
             for (let i = 0; i < 30; i++) {
                 await new Promise((resolve) => requestAnimationFrame(resolve))
                 frames.push(
                     hosts.map((host) => {
-                        // The Client draws an extension's widget in a shadow root of its own, inside the host.
-                        const root = [host, ...host.querySelectorAll('*')].find((element) => element.shadowRoot)?.shadowRoot ?? host
-                        const picture = root.querySelector<HTMLElement>('.video-frame')!
-                        const caption = root.querySelector<HTMLElement>('.video-caption')!
                         // The host's content box: the room the Client keeps for the video, inside its padding.
                         const style = getComputedStyle(host)
                         const px = (value: string) => parseFloat(value) || 0
                         return {
                             host: Math.round(host.clientHeight - px(style.paddingTop) - px(style.paddingBottom)),
-                            drawn: Math.round(picture.getBoundingClientRect().height + caption.getBoundingClientRect().height),
                             width: Math.round(host.clientWidth - px(style.paddingLeft) - px(style.paddingRight)),
                         }
                     }),
@@ -240,6 +306,9 @@ test('videos in columns of different widths each keep their own height, frame af
             }
             return frames
         })
+        const pictures = await drawn()
+        return rooms.map((frame) => frame.map((room, index) => ({ ...room, drawn: pictures[index] })))
+    }
     await expect.poll(async () => new Set((await heights()).map((frame) => JSON.stringify(frame))).size, { message: 'distinct layouts over 30 frames' }).toBe(1)
     const [frame] = await heights()
     expect(frame[0].width - frame[1].width, 'the nested video sits in a narrower column').toBeGreaterThan(8)
@@ -294,7 +363,7 @@ test.describe("a video in a document's backlinks", () => {
         await openGraph(page, 'video-backlinks-live', PAGES, 'Kitchen')
         const link = page.locator('[data-doc-target="Kitchen"]').getByTestId('document-backlinks').getByTestId('reference-fence-link')
         await expect(link.getByRole('img')).toBeVisible({ timeout: 30_000 })
-        await page.getByTestId('ws-graph-settings').click()
+        await page.getByTestId('activity-settings').click()
         await page.getByTestId('settings-area-extensions').click()
         const row = page.locator('[data-testid="extension-row"][data-extension="video"]')
         await row.getByTestId('extension-settings').locator('summary').click()
@@ -307,7 +376,7 @@ test.describe("a video in a document's backlinks", () => {
     test('with Show video thumbnails off, is the link alone, and asks nothing of YouTube', async ({ page }) => {
         const asked = await answerProviders(page)
         await openGraph(page, 'video-backlinks-plain', PAGES, 'Notes')
-        await page.getByTestId('ws-graph-settings').click()
+        await page.getByTestId('activity-settings').click()
         await page.getByTestId('settings-area-extensions').click()
         const row = page.locator('[data-testid="extension-row"][data-extension="video"]')
         await row.getByTestId('extension-settings').locator('summary').click()

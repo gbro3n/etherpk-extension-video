@@ -1,2 +1,2 @@
 minimumReleaseAgeExclude:
-  - '@appsoftwareltd/etherpk-extension-api@0.12.0'
+  - '@appsoftwareltd/etherpk-extension-api@1.18.0'

@@ -1,6 +1,6 @@
 {
     "name": "@gbro3n/etherpk-extension-video",
-    "version": "0.2.1",
+    "version": "0.3.0",
     "description": "YouTube and Vimeo videos in EtherPK documents: paste a link on a line of its own, or use /video, and the video plays in the document.",
     "license": "MIT",
     "type": "module",
@@ -17,10 +17,20 @@
         "id": "video",
         "displayName": "Videos",
         "publisher": "gbro3n",
-        "minClientVersion": "0.14.0",
+        "minClientVersion": "1.18.0",
         "main": "./dist/main.js",
         "styles": [
             "./dist/main.css"
+        ],
+        "isolation": "frames",
+        "hosts": [
+            "https://www.youtube.com",
+            "https://vimeo.com",
+            "https://i.ytimg.com",
+            "https://i.vimeocdn.com"
+        ],
+        "permissions": [
+            "documents.write"
         ],
         "icons": {
             "video": "<rect x=\"1.75\" y=\"3.25\" width=\"12.5\" height=\"9.5\" rx=\"2\"/><path d=\"M6.75 6v4l3.5-2z\"/>"
@@ -44,7 +54,7 @@
         "test:e2e": "playwright test"
     },
     "devDependencies": {
-        "@appsoftwareltd/etherpk-extension-api": "^0.12.0",
+        "@appsoftwareltd/etherpk-extension-api": "^1.18.0",
         "@playwright/test": "^1.59.1",
         "@types/node": "^25.9.9",
         "typescript": "^6.0.2",

@@ -35,6 +35,21 @@ export interface VideoLink {
 
 const YOUTUBE_HOSTS = new Set(['youtube.com', 'www.youtube.com', 'm.youtube.com', 'music.youtube.com', 'youtube-nocookie.com', 'www.youtube-nocookie.com'])
 const VIMEO_HOSTS = new Set(['vimeo.com', 'www.vimeo.com', 'player.vimeo.com'])
+/**
+ * The addresses a video's link starts with, which EtherPK reads when a link is pasted on a line of
+ * its own or typed into `/video` (the Extension API's `fromPaste.links`). An extension in frames is
+ * not asked about a paste, so this list says which links become a video. It is wider than
+ * `parseVideoLink`: a link that starts as one of these and names no video is drawn as a block that
+ * says so, with **Edit link**.
+ */
+export const VIDEO_LINK_STARTS: readonly string[] = [
+    ...['youtube.com', 'www.youtube.com', 'm.youtube.com', 'music.youtube.com'].flatMap((host) => ['watch', 'shorts/', 'live/', 'embed/', 'v/', 'e/'].map((path) => `https://${host}/${path}`)),
+    'https://youtu.be/',
+    ...['youtube-nocookie.com', 'www.youtube-nocookie.com'].flatMap((host) => ['embed/', 'v/', 'e/'].map((path) => `https://${host}/${path}`)),
+    ...['vimeo.com', 'www.vimeo.com'].flatMap((host) => ['{digits}', 'channels/', 'groups/', 'showcase/', 'album/'].map((path) => `https://${host}/${path}`)),
+    'https://player.vimeo.com/video/{digits}',
+]
+
 const YOUTUBE_ID = /^[A-Za-z0-9_-]{11}$/
 const VIMEO_ID = /^\d{1,12}$/
 const VIMEO_HASH = /^[0-9a-f]{6,20}$/i
